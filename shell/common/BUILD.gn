@@ -1,7 +1,10 @@
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojo") {
-  sources = [ "api/api.mojom" ]
+  sources = [
+    "api/api.mojom",
+    "api/api_fast_ipc.mojom",
+  ]
 
   public_deps = [
     "//mojo/public/mojom/base",
@@ -13,6 +16,23 @@ mojom("mojo") {
   # interfaces already included in blink_common.dll
   overridden_deps = [ "//third_party/blink/public/mojom:mojom_core" ]
   component_deps = [ "//third_party/blink/public/common" ]
+
+  cpp_typemaps = [
+    {
+      types = [
+        {
+          mojom = "electron.mojom.FastIpcMessage"
+          cpp = "::electron::FastIpcMessage"
+        },
+      ]
+      traits_headers = [ "api/fast_ipc_message_mojom_traits.h" ]
+      traits_sources = [
+        "api/fast_ipc_message.cc",
+        "api/fast_ipc_message.h",
+        "api/fast_ipc_message_mojom_traits.cc",
+      ]
+    },
+  ]
 }
 
 mojom("plugin") {

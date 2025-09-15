@@ -5,6 +5,7 @@
 #include "shell/renderer/electron_renderer_client.h"
 
 #include <algorithm>
+#include <iostream>
 
 #include "base/base_switches.h"
 #include "base/command_line.h"
@@ -117,6 +118,9 @@ void ElectronRendererClient::DidCreateScriptContext(
   // Setup node environment for each window.
   v8::Maybe<bool> initialized = node::InitializeContext(renderer_context);
   CHECK(!initialized.IsNothing() && initialized.FromJust());
+
+  // Install custom window API methods
+  // This adds our custom methods directly to the window object
 
   // Before we load the node environment, let's tell blink to hold off on
   // loading the body of this frame.  We will undefer the load once the preload

@@ -18,10 +18,13 @@
 #include "shell/common/node_includes.h"
 #include "shell/common/options_switches.h"
 #include "shell/common/thread_restrictions.h"
+#include "shell/common/api/shared_memory_serializer/shared_memory_serializer.h"
 #include "shell/common/v8_util.h"
 #include "shell/renderer/electron_ipc_native.h"
+#include "shell/renderer/electron_fast_ipc_native.h"
 #include "shell/renderer/electron_render_frame_observer.h"
 #include "shell/renderer/renderer_client_base.h"
+#include "shell/renderer/api/electron_api_fast_ipc_renderer.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-shared.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/web/blink.h"
@@ -29,6 +32,87 @@
 #include "third_party/blink/public/web/web_message_port_converter.h"
 
 namespace electron {
+
+// Inner class to handle FastIpc interface binding
+class ElectronApiServiceImpl::FastIpcInterface 
+    : public mojom::ElectronFastIpcRenderer {
+ public:
+  FastIpcInterface(content::RenderFrame* render_frame,
+                         RendererClientBase* renderer_client) 
+      : render_frame_(render_frame), 
+        renderer_client_(renderer_client) {
+    // We'll create/retrieve the FastIpcRenderFrame instance on demand
+    // to avoid holding stale pointers
+  }
+  
+  ~FastIpcInterface() override = default;
+  
+  void Bind(mojo::PendingReceiver<mojom::ElectronFastIpcRenderer> receiver) {
+    if (receiver_.is_bound()) {
+      receiver_.reset();
+    }
+    receiver_.Bind(std::move(receiver));
+    receiver_.set_disconnect_handler(base::BindOnce(
+        &FastIpcInterface::OnConnectionError, base::Unretained(this)));
+  }
+  
+  void OnConnectionError() {
+    if (receiver_.is_bound()) {
+      receiver_.reset();
+    }
+  }
+  
+  // mojom::ElectronFastIpcRenderer implementation
+  void ReceiveFastIpcMessage(bool internal,
+                            const std::string& channel,
+                            const ::electron::FastIpcMessage& message,
+                            int32_t sender_id) override {
+    // Check if receiver is still bound before processing
+    if (!receiver_.is_bound()) {
+      return;
+    }
+    
+    // Get the frame and validate it
+    blink::WebLocalFrame* frame = render_frame_->GetWebFrame();
+    if (!frame) {
+      return;
+    }
+    
+    // Get fresh isolate and create proper V8 context
+    v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+    
+    // Check if isolate is in a valid state for execution
+    if (isolate->IsExecutionTerminating()) {
+      return;
+    }
+    
+    v8::HandleScope handle_scope(isolate);
+    
+    // Get context from renderer client if available
+    v8::Local<v8::Context> context;
+    if (renderer_client_) {
+      context = renderer_client_->GetContext(frame, isolate);
+    } else {
+      context = frame->MainWorldScriptContext();
+    }
+    
+    if (context.IsEmpty()) {
+      return;
+    }
+    
+    v8::Context::Scope context_scope(context);
+    
+    // Use the native helper to emit the event to the global callback
+    // This follows the same pattern as regular IPC, storing the callback in global context
+    electron::fast_ipc_native::EmitFastIPCEvent(
+        context, internal, channel, message, sender_id);
+  }
+  
+ private:
+  raw_ptr<content::RenderFrame> render_frame_;
+  raw_ptr<RendererClientBase> renderer_client_;
+  mojo::Receiver<mojom::ElectronFastIpcRenderer> receiver_{this};
+};
 
 ElectronApiServiceImpl::~ElectronApiServiceImpl() = default;
 
@@ -39,6 +123,10 @@ ElectronApiServiceImpl::ElectronApiServiceImpl(
       renderer_client_(renderer_client) {
   registry_.AddInterface<mojom::ElectronRenderer>(base::BindRepeating(
       &ElectronApiServiceImpl::BindTo, base::Unretained(this)));
+  
+  // Register Direct Transfer interface
+  registry_.AddInterface<mojom::ElectronFastIpcRenderer>(base::BindRepeating(
+      &ElectronApiServiceImpl::BindFastIpc, base::Unretained(this)));
 }
 
 void ElectronApiServiceImpl::BindTo(
@@ -53,6 +141,17 @@ void ElectronApiServiceImpl::BindTo(
   } else {
     pending_receiver_ = std::move(receiver);
   }
+}
+
+void ElectronApiServiceImpl::BindFastIpc(
+    mojo::PendingReceiver<mojom::ElectronFastIpcRenderer> receiver) {
+  // Create the FastIpc interface if not already created
+  if (!fast_ipc_interface_) {
+    fast_ipc_interface_ = std::make_unique<FastIpcInterface>(render_frame(), renderer_client_);
+  }
+  
+  // Bind the receiver
+  fast_ipc_interface_->Bind(std::move(receiver));
 }
 
 void ElectronApiServiceImpl::OnInterfaceRequestForFrame(

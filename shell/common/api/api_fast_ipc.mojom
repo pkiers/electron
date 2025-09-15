@@ -1,0 +1,69 @@
+// Copyright (c) 2024 The Electron Authors. All rights reserved.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+module electron.mojom;
+
+import "mojo/public/mojom/base/values.mojom";
+import "mojo/public/mojom/base/big_buffer.mojom";
+import "mojo/public/mojom/base/shared_memory.mojom";
+import "third_party/blink/public/mojom/messaging/transferable_message.mojom";
+
+// Message struct for FastIPC that supports zero-copy for small messages
+struct FastIpcMessage {
+  mojo_base.mojom.BigBuffer v8_data;
+  mojo_base.mojom.ReadOnlySharedMemoryRegion? typed_arrays_region;
+  uint32 v8_data_size;
+  uint32 typed_arrays_size;
+};
+
+// FastIpc is an optimized IPC mechanism for transferring large amounts
+// of data between processes using shared memory and zero-copy techniques.
+interface ElectronApiFastIPC {
+  // Send a direct transfer message with serialized data
+  // BigBuffer automatically uses inline bytes for <64KB, shared memory for larger
+  SendFastIpcMessage(
+      bool internal,
+      string channel,
+      FastIpcMessage message,
+      int32 sender_id) => ();
+
+  // Invoke a direct transfer with response
+  FastIpcInvoke(
+      bool internal,
+      string channel,
+      FastIpcMessage message,
+      int32 sender_id) => (
+      FastIpcMessage response);
+
+  // Send a synchronous direct transfer message (blocking)
+  [Sync]
+  FastIpcMessageSync(
+      bool internal,
+      string channel,
+      FastIpcMessage message,
+      int32 sender_id) => (
+      FastIpcMessage response);
+
+  // Receive a direct transfer post message
+  ReceiveFastIpcPostMessage(
+      string channel,
+      blink.mojom.TransferableMessage message,
+      int32 sender_id);
+
+  // Direct transfer to host
+  FastIpcMessageHost(
+      string channel,
+      FastIpcMessage message,
+      int32 sender_id) => ();
+};
+
+// Renderer-side interface for receiving direct transfer messages
+interface ElectronFastIpcRenderer {
+  // Message received from main process
+  ReceiveFastIpcMessage(
+      bool internal,
+      string channel,
+      FastIpcMessage message,
+      int32 sender_id);
+};
